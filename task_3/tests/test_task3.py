@@ -76,6 +76,53 @@ def test_rollback_check_fp16_two_level_and_detects_bug():
         lm_mod.CachedLM.truncate = orig
 
 
+def test_fp16_gate_is_relative_to_rounding_floor_and_reports_diagnostics():
+    m = make_tiny_model(seed=101, layers=3, hidden=128, heads=4, kv_heads=2, dtype=torch.float16)
+    text = [list(range(20, 52)), list(range(60, 90))]
+    r = check_rollback_and_split_prefill(m, 10, 250, "cpu", text_ids=text)
+    assert r["n_trials"] == 8 and r["n_text_trials"] == 2
+    assert r["passed"] and r["top1_passed"] and r["top1_flips_unexplained"] == 0, r
+    assert r["fp16_rounding_floor"] > 0 and r["tol"] == pytest.approx(3.0 * r["fp16_rounding_floor"])
+    assert r["max_abs_split_prefill"] <= r["tol"] and r["max_abs_split_vs_fp32_reference"] <= r["tol"]
+
+
+def test_fp16_gate_catches_position_bug_even_when_logits_are_noisy():
+    """A cache-position off-by-one makes O(1) logit errors: it must fail the exact FP32 logic gate (not be absorbed by FP16 noise)."""
+    from pa4t3 import lm as lm_mod
+    m = make_tiny_model(seed=101, layers=3, hidden=128, heads=4, kv_heads=2, dtype=torch.float16)
+    orig = lm_mod.CachedLM.feed
+
+    def bad_feed(self, ids):
+        n0 = len(self.tokens)
+        t = torch.tensor([ids], device=self.device)
+        pos = torch.arange(n0 + (1 if n0 > 0 else 0), n0 + (1 if n0 > 0 else 0) + len(ids), device=self.device)[None]
+        logits = self.engine.forward(t, pos, self.cache, update=True, logits_last=len(ids))[0].float()
+        self.tokens.extend(ids)
+        return logits
+    lm_mod.CachedLM.feed = bad_feed
+    try:
+        r = check_rollback_and_split_prefill(m, 10, 250, "cpu")
+    finally:
+        lm_mod.CachedLM.feed = orig
+    assert not r["passed"] and not r["logic_passed"], r
+
+
+def test_unexplained_top1_flip_helper():
+    from pa4t3.validate import _unexplained_top1_flips
+    ref = torch.tensor([[5.0, 4.99, 0.0], [5.0, 1.0, 0.0]])
+    near_tie = torch.tensor([[4.99, 5.0, 0.0], [5.0, 1.0, 0.0]])          # flips row 0 only, FP32 gap 0.01
+    assert _unexplained_top1_flips(near_tie, ref, slack=0.05) == (1, 0)
+    big = torch.tensor([[5.0, 4.99, 0.0], [1.0, 5.0, 0.0]])               # row 1 picks a token 4.0 below the FP32 max
+    assert _unexplained_top1_flips(big, ref, slack=0.05) == (1, 1)
+
+
+def test_merge_fp16_checks_fp32_exactness():
+    def fresh():
+        return make_tiny_model(seed=2, layers=2, hidden=64, heads=2, kv_heads=1, dtype=torch.float16)
+    r = check_merge(fresh, "cpu", 10, 250)
+    assert r["passed"] and r["fp32_max_abs_merged_vs_unmerged"] < 1e-3, r
+
+
 def test_speculative_cache_consistency_and_identical_models(models):
     t, d = models
     r = check_speculative_cache(t, d, [5, 17, 29, 41, 53], "cpu")

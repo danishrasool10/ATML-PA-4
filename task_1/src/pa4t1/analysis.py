@@ -321,7 +321,9 @@ def qualitative_cases(R: Results, cfg: dict, out: Path, n_fixed: int = 6, max_fl
     from .evaluation import hs_doc
 
     try:
-        hs = load_hellaswag(cfg["manifests"]["hellaswag"])
+        from pa4common.paths import data_root
+        m = cfg["manifests"]["hellaswag"]
+        hs = load_hellaswag(m if Path(m).is_absolute() else str(Path(cfg.get("data_root") or data_root()) / m))   # same resolution as the runner
     except Exception as e:  # pragma: no cover
         (out / "qualitative_cases.md").write_text(f"HellaSwag manifest unavailable: {e}\n")
         return

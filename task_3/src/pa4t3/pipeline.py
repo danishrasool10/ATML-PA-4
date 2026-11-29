@@ -122,6 +122,9 @@ def stage_validate(c: Ctx):
         from transformers import AutoTokenizer
         tok_d = AutoTokenizer.from_pretrained(DRAFT_ID)
     lo, hi = (10, 250) if c.smoke else (1000, 20000)
+    from pa4common.env_meta import model_fingerprint
+    write_json(c.out / "environment.json", collect_environment(t, c.tok, extra={"draft_model": model_fingerprint(d0), "target_id": TARGET_ID, "draft_id": DRAFT_ID,
+                                                                               "eos_ids": sorted(c.eos), "seeds": list(SEEDS)}))
     res = run_all(t, d0, c._mk_d, c.tok, tok_d, c.device, c.out, vocab_range=(lo, hi), n_toy=c.a.toy_n)
     print(json.dumps({k: (v["passed"] if isinstance(v, dict) else v) for k, v in res.items()}, indent=1))
     for k, v in res.items():                               # numeric diagnostics, so a failed gate can be diagnosed from the log alone
